@@ -11,13 +11,10 @@ import {
   TelegramCredentials,
 } from '../TelegramApiTrigger/TelegramConnectionManager'
 
-// Top-level TL imports — fail fast at load time, not at runtime inside execute()
+// TL functions via telegram.Api — the correct path for gramjs v2.x
+// (telegram/tl/functions/* sub-paths do not exist in the published build)
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { JoinChannelRequest } = require('telegram/tl/functions/channels')
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const { LeaveChannelRequest } = require('telegram/tl/functions/channels')
-// eslint-disable-next-line @typescript-eslint/no-var-requires
-const { ReadHistoryRequest } = require('telegram/tl/functions/messages')
+const { Api: TelegramApi } = require('telegram')
 
 const DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024 // 50 MB hard limit
 
@@ -640,7 +637,7 @@ export class TelegramApiAction implements INodeType {
 
         // ── joinChannel ──────────────────────────────────────────────
         if (operation === 'joinChannel') {
-          await client.invoke(new JoinChannelRequest({ channel: peer }))
+          await client.invoke(new TelegramApi.channels.JoinChannel({ channel: peer }))
           returnData.push({
             json: { ok: true, action: 'joined', chat: chatMeta } as IDataObject,
             pairedItem: items.length ? { item: i } : undefined,
@@ -650,7 +647,7 @@ export class TelegramApiAction implements INodeType {
 
         // ── leaveChannel ─────────────────────────────────────────────
         if (operation === 'leaveChannel') {
-          await client.invoke(new LeaveChannelRequest({ channel: peer }))
+          await client.invoke(new TelegramApi.channels.LeaveChannel({ channel: peer }))
           returnData.push({
             json: { ok: true, action: 'left', chat: chatMeta } as IDataObject,
             pairedItem: items.length ? { item: i } : undefined,
@@ -661,7 +658,7 @@ export class TelegramApiAction implements INodeType {
         // ── markAsRead ───────────────────────────────────────────────
         if (operation === 'markAsRead') {
           const maxId = this.getNodeParameter('upToMessageId', i, 0) as number
-          await client.invoke(new ReadHistoryRequest({ peer, maxId }))
+          await client.invoke(new TelegramApi.messages.ReadHistory({ peer, maxId }))
           returnData.push({
             json: { ok: true, marked_up_to: maxId, chat: chatMeta } as IDataObject,
             pairedItem: items.length ? { item: i } : undefined,
