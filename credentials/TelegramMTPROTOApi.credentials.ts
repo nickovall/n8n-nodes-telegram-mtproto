@@ -34,12 +34,16 @@ export class TelegramMTPROTOApi implements ICredentialType {
       required: true,
     },
     {
-      displayName: 'Session string',
+      displayName: 'Session String',
       name: 'sessionString',
       type: 'string',
+      typeOptions: { password: true },
       default: '',
-      description: 'Your session string (try bun run test:connection to generate one)',
+      description:
+        'Your session string. Run <code>bun run test:connection</code> in the repo to generate one.',
       required: true,
     },
   ]
+  // Note: credential test is done via the "Get Me" operation in the action node.
+  // No HTTP-based test here — Telegram authentication requires a live MTProto connection.
 }

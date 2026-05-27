@@ -22,9 +22,9 @@ export class TelegramApiAction implements INodeType {
     group: ['transform'],
     version: 1,
     description:
-      'Read messages and chat metadata from Telegram channels/chats using MTPROTO API',
+      'Read, send, and manage messages in Telegram channels/chats using MTPROTO API',
     defaults: {
-      name: 'Telegram MTPROTO Read',
+      name: 'Telegram MTPROTO',
     },
     inputs: ['main'],
     outputs: ['main'],
@@ -41,6 +41,7 @@ export class TelegramApiAction implements INodeType {
         type: 'options',
         noDataExpression: true,
         options: [
+          // ── Read ──────────────────────────────────────────────────────
           {
             name: 'Get Chat History',
             value: 'getHistory',
@@ -54,10 +55,71 @@ export class TelegramApiAction implements INodeType {
             action: 'Get chat info',
           },
           {
+            name: 'Get Me',
+            value: 'getMe',
+            description: 'Return info about the authenticated Telegram account',
+            action: 'Get me',
+          },
+          {
+            name: 'Get Participants',
+            value: 'getParticipants',
+            description: 'List members of a group or channel',
+            action: 'Get participants',
+          },
+          {
             name: 'List My Dialogs',
             value: 'getDialogs',
             description: 'List all chats/channels the account is subscribed to',
             action: 'List dialogs',
+          },
+          {
+            name: 'Search Messages',
+            value: 'searchMessages',
+            description: 'Search for messages by text within a chat',
+            action: 'Search messages',
+          },
+          // ── Send / Modify ─────────────────────────────────────────────
+          {
+            name: 'Delete Message',
+            value: 'deleteMessage',
+            description: 'Delete one or more messages (revoke from both sides if possible)',
+            action: 'Delete message',
+          },
+          {
+            name: 'Download Media',
+            value: 'downloadMedia',
+            description: 'Download photo/file/video from a message by message ID',
+            action: 'Download media',
+          },
+          {
+            name: 'Edit Message',
+            value: 'editMessage',
+            description: 'Edit the text of a previously sent message',
+            action: 'Edit message',
+          },
+          {
+            name: 'Forward Message',
+            value: 'forwardMessage',
+            description: 'Forward one or more messages from one chat to another',
+            action: 'Forward message',
+          },
+          {
+            name: 'Join Channel',
+            value: 'joinChannel',
+            description: 'Join a public channel or supergroup',
+            action: 'Join channel',
+          },
+          {
+            name: 'Leave Channel',
+            value: 'leaveChannel',
+            description: 'Leave a channel or supergroup',
+            action: 'Leave channel',
+          },
+          {
+            name: 'Mark As Read',
+            value: 'markAsRead',
+            description: 'Mark all messages in a chat as read up to a given message ID',
+            action: 'Mark as read',
           },
           {
             name: 'Send Message',
@@ -68,17 +130,29 @@ export class TelegramApiAction implements INodeType {
         ],
         default: 'getHistory',
       },
+
+      // ── Shared: chat ─────────────────────────────────────────────────
       {
         displayName: 'Chat',
         name: 'chat',
         type: 'string',
         default: '',
         required: true,
-        displayOptions: { show: { operation: ['getHistory', 'getChat', 'sendMessage'] } },
+        displayOptions: {
+          show: {
+            operation: [
+              'getHistory', 'getChat', 'sendMessage', 'searchMessages',
+              'markAsRead', 'getParticipants', 'editMessage', 'deleteMessage',
+              'forwardMessage', 'joinChannel', 'leaveChannel', 'downloadMedia',
+            ],
+          },
+        },
         placeholder: 'username  or  1974691956  or  -1001234567890',
         description:
           'Username (without @) or numeric user/chat ID. Supports {{ $json.field }} expressions.',
       },
+
+      // ── sendMessage ───────────────────────────────────────────────────
       {
         displayName: 'Message Text',
         name: 'messageText',
@@ -93,7 +167,7 @@ export class TelegramApiAction implements INodeType {
         displayName: 'Parse Mode',
         name: 'parseMode',
         type: 'options',
-        displayOptions: { show: { operation: ['sendMessage'] } },
+        displayOptions: { show: { operation: ['sendMessage', 'editMessage'] } },
         options: [
           { name: 'None', value: 'none' },
           { name: 'Markdown', value: 'Markdown' },
@@ -108,30 +182,8 @@ export class TelegramApiAction implements INodeType {
         default: true,
         displayOptions: { show: { operation: ['sendMessage'] } },
       },
-      {
-        displayName: 'Dialog Type Filter',
-        name: 'dialogFilter',
-        type: 'multiOptions',
-        displayOptions: { show: { operation: ['getDialogs'] } },
-        options: [
-          { name: 'Channel (broadcast)', value: 'channel' },
-          { name: 'Supergroup', value: 'supergroup' },
-          { name: 'Group', value: 'group' },
-          { name: 'User (DM)', value: 'user' },
-          { name: 'Bot', value: 'bot' },
-        ],
-        default: ['channel'],
-        description: 'Only return dialogs of these types',
-      },
-      {
-        displayName: 'Dialog Limit',
-        name: 'dialogLimit',
-        type: 'number',
-        default: 200,
-        typeOptions: { minValue: 1, maxValue: 500 },
-        displayOptions: { show: { operation: ['getDialogs'] } },
-        description: 'Maximum dialogs to fetch (most recent first)',
-      },
+
+      // ── getHistory ───────────────────────────────────────────────────
       {
         displayName: 'Limit',
         name: 'limit',
@@ -163,7 +215,147 @@ export class TelegramApiAction implements INodeType {
           { name: 'Full Raw', value: 'raw', description: 'Full gramjs message object' },
         ],
         default: 'simple',
-        displayOptions: { show: { operation: ['getHistory'] } },
+        displayOptions: { show: { operation: ['getHistory', 'searchMessages'] } },
+      },
+
+      // ── getDialogs ───────────────────────────────────────────────────
+      {
+        displayName: 'Dialog Type Filter',
+        name: 'dialogFilter',
+        type: 'multiOptions',
+        displayOptions: { show: { operation: ['getDialogs'] } },
+        options: [
+          { name: 'Channel (broadcast)', value: 'channel' },
+          { name: 'Supergroup', value: 'supergroup' },
+          { name: 'Group', value: 'group' },
+          { name: 'User (DM)', value: 'user' },
+          { name: 'Bot', value: 'bot' },
+        ],
+        default: ['channel'],
+        description: 'Only return dialogs of these types',
+      },
+      {
+        displayName: 'Dialog Limit',
+        name: 'dialogLimit',
+        type: 'number',
+        default: 200,
+        typeOptions: { minValue: 1, maxValue: 500 },
+        displayOptions: { show: { operation: ['getDialogs'] } },
+        description: 'Maximum dialogs to fetch (most recent first)',
+      },
+
+      // ── searchMessages ───────────────────────────────────────────────
+      {
+        displayName: 'Search Query',
+        name: 'searchQuery',
+        type: 'string',
+        default: '',
+        required: true,
+        displayOptions: { show: { operation: ['searchMessages'] } },
+        description: 'Text to search for',
+      },
+      {
+        displayName: 'Search Limit',
+        name: 'searchLimit',
+        type: 'number',
+        default: 20,
+        typeOptions: { minValue: 1, maxValue: 100 },
+        displayOptions: { show: { operation: ['searchMessages'] } },
+      },
+
+      // ── editMessage ──────────────────────────────────────────────────
+      {
+        displayName: 'Message ID',
+        name: 'messageId',
+        type: 'number',
+        default: 0,
+        required: true,
+        displayOptions: {
+          show: { operation: ['editMessage', 'deleteMessage', 'downloadMedia', 'markAsRead'] },
+        },
+        description: 'ID of the message to act on',
+      },
+      {
+        displayName: 'New Text',
+        name: 'newText',
+        type: 'string',
+        default: '',
+        required: true,
+        typeOptions: { rows: 4 },
+        displayOptions: { show: { operation: ['editMessage'] } },
+        description: 'Replacement text for the message',
+      },
+
+      // ── deleteMessage ────────────────────────────────────────────────
+      {
+        displayName: 'Message IDs',
+        name: 'messageIds',
+        type: 'string',
+        default: '',
+        required: true,
+        displayOptions: { show: { operation: ['deleteMessage'] } },
+        placeholder: '123  or  123,456,789',
+        description: 'Comma-separated list of message IDs to delete',
+      },
+      {
+        displayName: 'Revoke',
+        name: 'revoke',
+        type: 'boolean',
+        default: true,
+        displayOptions: { show: { operation: ['deleteMessage'] } },
+        description:
+          'Whether to delete for everyone (revoke). If false, only deletes from your side.',
+      },
+
+      // ── forwardMessage ───────────────────────────────────────────────
+      {
+        displayName: 'From Chat',
+        name: 'fromChat',
+        type: 'string',
+        default: '',
+        required: true,
+        displayOptions: { show: { operation: ['forwardMessage'] } },
+        placeholder: 'channel_username  or  -1001234567890',
+        description: 'Source chat to forward from',
+      },
+      {
+        displayName: 'Message IDs to Forward',
+        name: 'forwardMessageIds',
+        type: 'string',
+        default: '',
+        required: true,
+        displayOptions: { show: { operation: ['forwardMessage'] } },
+        placeholder: '123  or  123,456,789',
+        description: 'Comma-separated list of message IDs to forward',
+      },
+      {
+        displayName: 'Drop Author',
+        name: 'dropAuthor',
+        type: 'boolean',
+        default: false,
+        displayOptions: { show: { operation: ['forwardMessage'] } },
+        description: 'Whether to forward without showing the original author',
+      },
+
+      // ── getParticipants ──────────────────────────────────────────────
+      {
+        displayName: 'Participants Limit',
+        name: 'participantsLimit',
+        type: 'number',
+        default: 100,
+        typeOptions: { minValue: 1, maxValue: 1000 },
+        displayOptions: { show: { operation: ['getParticipants'] } },
+        description: 'Maximum number of participants to return',
+      },
+
+      // ── downloadMedia ────────────────────────────────────────────────
+      {
+        displayName: 'Binary Property Name',
+        name: 'binaryPropertyName',
+        type: 'string',
+        default: 'data',
+        displayOptions: { show: { operation: ['downloadMedia'] } },
+        description: 'Name of the binary property to write the downloaded file into',
       },
     ],
   }
@@ -180,28 +372,41 @@ export class TelegramApiAction implements INodeType {
     } catch (error) {
       throw new NodeOperationError(
         this.getNode(),
-        `Failed to connect to Telegram: ${
-          (error as Error).message
-        }. Make sure the credential has a valid session string.`
+        `Failed to connect to Telegram: ${(error as Error).message}. Make sure the credential has a valid session string.`
       )
     }
 
     const items = this.getInputData()
     const returnData: INodeExecutionData[] = []
-
-    // If no input items, still run once with default parameters
     const iterations = items.length === 0 ? 1 : items.length
 
     for (let i = 0; i < iterations; i++) {
       const operation = this.getNodeParameter('operation', i) as string
 
-      // getDialogs - no chat param needed
-      if (operation === 'getDialogs') {
-        const dialogFilter = this.getNodeParameter('dialogFilter', i, [
-          'channel',
-        ]) as string[]
-        const dialogLimit = this.getNodeParameter('dialogLimit', i, 200) as number
+      // ── getMe ──────────────────────────────────────────────────────
+      if (operation === 'getMe') {
+        const me = await client.getMe()
+        const m = me as any
+        returnData.push({
+          json: {
+            id: m.id?.toString() ?? null,
+            username: m.username ?? null,
+            first_name: m.firstName ?? null,
+            last_name: m.lastName ?? null,
+            phone: m.phone ?? null,
+            is_bot: m.bot ?? false,
+            verified: m.verified ?? false,
+            premium: m.premium ?? false,
+          } as IDataObject,
+          pairedItem: items.length ? { item: i } : undefined,
+        })
+        continue
+      }
 
+      // ── getDialogs ─────────────────────────────────────────────────
+      if (operation === 'getDialogs') {
+        const dialogFilter = this.getNodeParameter('dialogFilter', i, ['channel']) as string[]
+        const dialogLimit = this.getNodeParameter('dialogLimit', i, 200) as number
         const dialogs = await client.getDialogs({ limit: dialogLimit })
 
         for (const d of dialogs) {
@@ -233,8 +438,7 @@ export class TelegramApiAction implements INodeType {
               last_message_date: d.message?.date
                 ? new Date(d.message.date * 1000).toISOString()
                 : null,
-              last_message_text:
-                (d.message as any)?.message?.slice(0, 200) ?? null,
+              last_message_text: (d.message as any)?.message?.slice(0, 200) ?? null,
               link: entity.username ? `https://t.me/${entity.username}` : null,
               for_whitelist: entity.username
                 ? `'${entity.username}'`
@@ -246,20 +450,17 @@ export class TelegramApiAction implements INodeType {
         continue
       }
 
+      // ── Resolve peer (all remaining operations need a chat) ────────
       const chatRaw = String(this.getNodeParameter('chat', i) ?? '').trim()
-
       if (!chatRaw) {
         throw new NodeOperationError(this.getNode(), 'Chat parameter is required', { itemIndex: i })
       }
 
-      // Resolve chat - numeric id vs username
-      let peer
+      let peer: any
       try {
-        if (/^-?\d+$/.test(chatRaw)) {
-          peer = await client.getEntity(parseInt(chatRaw, 10) as unknown as any)
-        } else {
-          peer = await client.getEntity(chatRaw.replace(/^@/, ''))
-        }
+        peer = /^-?\d+$/.test(chatRaw)
+          ? await client.getEntity(parseInt(chatRaw, 10) as unknown as any)
+          : await client.getEntity(chatRaw.replace(/^@/, ''))
       } catch (error) {
         throw new NodeOperationError(
           this.getNode(),
@@ -280,6 +481,7 @@ export class TelegramApiAction implements INodeType {
               : (peer as any).className?.toLowerCase() ?? 'unknown',
       }
 
+      // ── getChat ────────────────────────────────────────────────────
       if (operation === 'getChat') {
         returnData.push({
           json: { chat: chatMeta, raw: peer as unknown as IDataObject } as IDataObject,
@@ -288,21 +490,16 @@ export class TelegramApiAction implements INodeType {
         continue
       }
 
+      // ── sendMessage ────────────────────────────────────────────────
       if (operation === 'sendMessage') {
         const text = this.getNodeParameter('messageText', i) as string
         const parseMode = this.getNodeParameter('parseMode', i, 'none') as string
         const disablePreview = this.getNodeParameter('disableWebPreview', i, true) as boolean
 
-        const sendOpts: IDataObject = {
-          message: text,
-          linkPreview: !disablePreview,
-        }
-        if (parseMode && parseMode !== 'none') {
-          sendOpts.parseMode = parseMode.toLowerCase()
-        }
+        const sendOpts: IDataObject = { message: text, linkPreview: !disablePreview }
+        if (parseMode && parseMode !== 'none') sendOpts.parseMode = parseMode.toLowerCase()
 
         const sent = await client.sendMessage(peer, sendOpts as any)
-
         returnData.push({
           json: {
             ok: true,
@@ -316,7 +513,270 @@ export class TelegramApiAction implements INodeType {
         continue
       }
 
-      // getHistory
+      // ── editMessage ────────────────────────────────────────────────
+      if (operation === 'editMessage') {
+        const messageId = this.getNodeParameter('messageId', i) as number
+        const newText = this.getNodeParameter('newText', i) as string
+        const parseMode = this.getNodeParameter('parseMode', i, 'none') as string
+
+        const editOpts: IDataObject = { message: messageId, text: newText }
+        if (parseMode && parseMode !== 'none') editOpts.parseMode = parseMode.toLowerCase()
+
+        await client.editMessage(peer, editOpts as any)
+        returnData.push({
+          json: {
+            ok: true,
+            message_id: messageId,
+            chat: chatMeta,
+            new_text: newText,
+          } as IDataObject,
+          pairedItem: items.length ? { item: i } : undefined,
+        })
+        continue
+      }
+
+      // ── deleteMessage ──────────────────────────────────────────────
+      if (operation === 'deleteMessage') {
+        const idsRaw = this.getNodeParameter('messageIds', i) as string
+        const revoke = this.getNodeParameter('revoke', i, true) as boolean
+        const ids = idsRaw.split(',').map((s) => parseInt(s.trim(), 10)).filter(Boolean)
+
+        if (ids.length === 0) {
+          throw new NodeOperationError(this.getNode(), 'No valid message IDs provided', { itemIndex: i })
+        }
+
+        await client.deleteMessages(peer, ids, { revoke })
+        returnData.push({
+          json: {
+            ok: true,
+            deleted_ids: ids,
+            revoke,
+            chat: chatMeta,
+          } as IDataObject,
+          pairedItem: items.length ? { item: i } : undefined,
+        })
+        continue
+      }
+
+      // ── forwardMessage ─────────────────────────────────────────────
+      if (operation === 'forwardMessage') {
+        const fromChatRaw = String(this.getNodeParameter('fromChat', i) ?? '').trim()
+        const idsRaw = this.getNodeParameter('forwardMessageIds', i) as string
+        const dropAuthor = this.getNodeParameter('dropAuthor', i, false) as boolean
+        const ids = idsRaw.split(',').map((s) => parseInt(s.trim(), 10)).filter(Boolean)
+
+        if (ids.length === 0) {
+          throw new NodeOperationError(this.getNode(), 'No valid message IDs provided', { itemIndex: i })
+        }
+
+        let fromPeer: any
+        try {
+          fromPeer = /^-?\d+$/.test(fromChatRaw)
+            ? await client.getEntity(parseInt(fromChatRaw, 10) as unknown as any)
+            : await client.getEntity(fromChatRaw.replace(/^@/, ''))
+        } catch (error) {
+          throw new NodeOperationError(
+            this.getNode(),
+            `Cannot resolve source chat "${fromChatRaw}": ${(error as Error).message}`,
+            { itemIndex: i }
+          )
+        }
+
+        const forwarded = await client.forwardMessages(peer, {
+          messages: ids,
+          fromPeer,
+          dropAuthor,
+        } as any)
+
+        returnData.push({
+          json: {
+            ok: true,
+            forwarded_count: Array.isArray(forwarded) ? forwarded.length : 1,
+            source_ids: ids,
+            to_chat: chatMeta,
+          } as IDataObject,
+          pairedItem: items.length ? { item: i } : undefined,
+        })
+        continue
+      }
+
+      // ── joinChannel ────────────────────────────────────────────────
+      if (operation === 'joinChannel') {
+        const { JoinChannelRequest } = require('telegram/tl/functions/channels')
+        await client.invoke(new JoinChannelRequest({ channel: peer }))
+        returnData.push({
+          json: { ok: true, action: 'joined', chat: chatMeta } as IDataObject,
+          pairedItem: items.length ? { item: i } : undefined,
+        })
+        continue
+      }
+
+      // ── leaveChannel ───────────────────────────────────────────────
+      if (operation === 'leaveChannel') {
+        const { LeaveChannelRequest } = require('telegram/tl/functions/channels')
+        await client.invoke(new LeaveChannelRequest({ channel: peer }))
+        returnData.push({
+          json: { ok: true, action: 'left', chat: chatMeta } as IDataObject,
+          pairedItem: items.length ? { item: i } : undefined,
+        })
+        continue
+      }
+
+      // ── markAsRead ─────────────────────────────────────────────────
+      if (operation === 'markAsRead') {
+        const maxId = this.getNodeParameter('messageId', i, 0) as number
+        const { ReadHistoryRequest } = require('telegram/tl/functions/messages')
+        await client.invoke(new ReadHistoryRequest({ peer, maxId }))
+        returnData.push({
+          json: { ok: true, marked_up_to: maxId, chat: chatMeta } as IDataObject,
+          pairedItem: items.length ? { item: i } : undefined,
+        })
+        continue
+      }
+
+      // ── getParticipants ────────────────────────────────────────────
+      if (operation === 'getParticipants') {
+        const participantsLimit = this.getNodeParameter('participantsLimit', i, 100) as number
+        const participants = await client.getParticipants(peer, { limit: participantsLimit })
+
+        for (const p of participants) {
+          const u = p as any
+          returnData.push({
+            json: {
+              id: u.id?.toString() ?? null,
+              username: u.username ?? null,
+              first_name: u.firstName ?? null,
+              last_name: u.lastName ?? null,
+              phone: u.phone ?? null,
+              is_bot: u.bot ?? false,
+              verified: u.verified ?? false,
+              scam: u.scam ?? false,
+              deleted: u.deleted ?? false,
+            } as IDataObject,
+            pairedItem: items.length ? { item: i } : undefined,
+          })
+        }
+        continue
+      }
+
+      // ── searchMessages ─────────────────────────────────────────────
+      if (operation === 'searchMessages') {
+        const query = this.getNodeParameter('searchQuery', i) as string
+        const searchLimit = this.getNodeParameter('searchLimit', i, 20) as number
+        const outputFormat = this.getNodeParameter('outputFormat', i, 'simple') as string
+
+        const messages = await client.getMessages(peer, {
+          search: query,
+          limit: searchLimit,
+        } as any)
+
+        for (const msg of messages) {
+          if (outputFormat === 'raw') {
+            returnData.push({
+              json: {
+                chat: chatMeta,
+                message: JSON.parse(JSON.stringify(msg)) as IDataObject,
+              },
+              pairedItem: items.length ? { item: i } : undefined,
+            })
+          } else {
+            returnData.push({
+              json: {
+                id: msg.id,
+                chat_id: chatMeta.id,
+                chat_username: chatMeta.username,
+                chat_title: chatMeta.title,
+                text: (msg as any).message ?? '',
+                date: (msg as any).date,
+                date_iso: (msg as any).date
+                  ? new Date((msg as any).date * 1000).toISOString()
+                  : null,
+                has_media: !!(msg as any).media,
+                views: (msg as any).views ?? null,
+                link: chatMeta.username
+                  ? `https://t.me/${chatMeta.username}/${msg.id}`
+                  : null,
+              } as IDataObject,
+              pairedItem: items.length ? { item: i } : undefined,
+            })
+          }
+        }
+        continue
+      }
+
+      // ── downloadMedia ──────────────────────────────────────────────
+      if (operation === 'downloadMedia') {
+        const messageId = this.getNodeParameter('messageId', i) as number
+        const binaryPropName = this.getNodeParameter('binaryPropertyName', i, 'data') as string
+
+        // Fetch the specific message
+        const msgs = await client.getMessages(peer, { ids: [messageId] } as any)
+        if (!msgs || msgs.length === 0 || !(msgs[0] as any).media) {
+          returnData.push({
+            json: {
+              ok: false,
+              message_id: messageId,
+              chat: chatMeta,
+              error: 'Message not found or has no media',
+            } as IDataObject,
+            pairedItem: items.length ? { item: i } : undefined,
+          })
+          continue
+        }
+
+        const msg = msgs[0] as any
+        const buffer = await client.downloadMedia(msg, {}) as Buffer | undefined
+
+        if (!buffer) {
+          returnData.push({
+            json: {
+              ok: false,
+              message_id: messageId,
+              chat: chatMeta,
+              error: 'Media download returned empty',
+            } as IDataObject,
+            pairedItem: items.length ? { item: i } : undefined,
+          })
+          continue
+        }
+
+        // Detect mime type and filename from media object
+        const media = msg.media
+        let mimeType = 'application/octet-stream'
+        let fileName = `telegram_media_${messageId}`
+
+        if (media?.photo) {
+          mimeType = 'image/jpeg'
+          fileName = `photo_${messageId}.jpg`
+        } else if (media?.document) {
+          const doc = media.document
+          mimeType = doc.mimeType ?? mimeType
+          const nameAttr = doc.attributes?.find((a: any) => a.fileName)
+          fileName = nameAttr?.fileName ?? `document_${messageId}`
+        }
+
+        const binaryData = await this.helpers.prepareBinaryData(
+          Buffer.from(buffer),
+          fileName,
+          mimeType,
+        )
+
+        returnData.push({
+          json: {
+            ok: true,
+            message_id: messageId,
+            chat: chatMeta,
+            file_name: fileName,
+            mime_type: mimeType,
+            size_bytes: buffer.length,
+          } as IDataObject,
+          binary: { [binaryPropName]: binaryData },
+          pairedItem: items.length ? { item: i } : undefined,
+        })
+        continue
+      }
+
+      // ── getHistory (default) ───────────────────────────────────────
       const limit = this.getNodeParameter('limit', i) as number
       const minId = this.getNodeParameter('minId', i) as number
       const outputFormat = this.getNodeParameter('outputFormat', i) as string
@@ -343,10 +803,12 @@ export class TelegramApiAction implements INodeType {
               chat_username: chatMeta.username,
               chat_title: chatMeta.title,
               chat_type: chatMeta.type,
-              text: msg.message ?? '',
-              date: msg.date,
-              date_iso: msg.date ? new Date(msg.date * 1000).toISOString() : null,
-              has_media: !!msg.media,
+              text: (msg as any).message ?? '',
+              date: (msg as any).date,
+              date_iso: (msg as any).date
+                ? new Date((msg as any).date * 1000).toISOString()
+                : null,
+              has_media: !!(msg as any).media,
               views: (msg as any).views ?? null,
               forwards: (msg as any).forwards ?? null,
               link: chatMeta.username
