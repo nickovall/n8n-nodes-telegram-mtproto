@@ -24,9 +24,19 @@ async function testConnection() {
   try {
     console.log('🔧 Telegram MTPROTO Connection Test\n');
 
-    const apiId = parseInt(await askQuestion('Enter your API ID: '));
+    const apiIdRaw = await askQuestion('Enter your API ID: ');
+    const apiId = parseInt(apiIdRaw, 10);
+    if (isNaN(apiId) || apiId <= 0) {
+      throw new Error('API ID must be a positive integer. Get it from https://my.telegram.org/apps');
+    }
     const apiHash = await askQuestion('Enter your API Hash: ');
+    if (!apiHash || !/^[a-f0-9]{32}$/.test(apiHash.trim())) {
+      throw new Error('API Hash must be a 32-character hex string. Get it from https://my.telegram.org/apps');
+    }
     const phoneNumber = await askQuestion('Enter your phone number (with country code, e.g., +1234567890): ');
+    if (!phoneNumber || !/^\+\d{7,15}$/.test(phoneNumber.trim())) {
+      throw new Error('Phone number must be in international format, e.g. +1234567890');
+    }
 
     console.log('\n📞 Attempting to connect to Telegram...');
 

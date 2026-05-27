@@ -63,6 +63,10 @@ export class TelegramApiTrigger implements INodeType {
       )
     }
 
+    // Safe serializer: converts BigInt → string, strips gramjs class methods/symbols
+    const safeJson = (obj: unknown): unknown =>
+      JSON.parse(JSON.stringify(obj, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)))
+
     const emit = (data: IDataObject) => {
       this.emit([this.helpers.returnJsonArray([data])])
     }
@@ -70,13 +74,22 @@ export class TelegramApiTrigger implements INodeType {
     // Event handler for new messages
     const handleNewMessage = async (event: NewMessageEvent) => {
       try {
-        const messageData = {
-          peer: await client.getEntity(event.message.peerId),
-          message: event.message,
-          isGroup: event.isGroup ?? false,
-          isChannel: event.isChannel,
-          isPrivate: event.isPrivate ?? false,
-          chat: event.chat,
+        const msg = event.message as any
+        const peer = await client.getEntity(event.message.peerId)
+
+        const messageData: IDataObject = {
+          // Serialize all gramjs objects — they contain BigInt IDs and class methods
+          peer: safeJson(peer) as IDataObject,
+          message_id: msg.id ?? null,
+          text: msg.message ?? '',
+          date: msg.date ?? null,
+          date_iso: msg.date ? new Date(msg.date * 1000).toISOString() : null,
+          has_media: !!msg.media,
+          is_group: event.isGroup ?? false,
+          is_channel: event.isChannel ?? false,
+          is_private: event.isPrivate ?? false,
+          // Raw message for advanced use — safely serialized
+          raw_message: safeJson(msg) as IDataObject,
         }
 
         emit(messageData)

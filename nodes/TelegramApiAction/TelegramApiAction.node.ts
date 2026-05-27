@@ -21,8 +21,10 @@ const { ReadHistoryRequest } = require('telegram/tl/functions/messages')
 
 const DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024 // 50 MB hard limit
 
-// Action node that reuses the same MTProto credential and singleton connection
-// manager as the trigger node, so the session string is shared.
+// Safe serializer: handles BigInt and strips gramjs class methods
+const safeJson = (obj: unknown): unknown =>
+  JSON.parse(JSON.stringify(obj, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)))
+
 export class TelegramApiAction implements INodeType {
   description: INodeTypeDescription = {
     displayName: 'Telegram MTPROTO API',
@@ -281,7 +283,7 @@ export class TelegramApiAction implements INodeType {
         default: 0,
         required: true,
         displayOptions: {
-          show: { operation: ['editMessage', 'deleteMessage', 'downloadMedia', 'markAsRead'] },
+          show: { operation: ['editMessage', 'deleteMessage', 'downloadMedia'] },
         },
         description: 'ID of the message to act on',
       },
@@ -358,6 +360,17 @@ export class TelegramApiAction implements INodeType {
         description: 'Maximum number of participants to return',
       },
 
+      // ── markAsRead ───────────────────────────────────────────────────
+      {
+        displayName: 'Up To Message ID',
+        name: 'upToMessageId',
+        type: 'number',
+        default: 0,
+        required: true,
+        displayOptions: { show: { operation: ['markAsRead'] } },
+        description: 'Mark all messages as read up to and including this message ID (0 = all)',
+      },
+
       // ── downloadMedia ────────────────────────────────────────────────
       {
         displayName: 'Binary Property Name',
@@ -391,460 +404,509 @@ export class TelegramApiAction implements INodeType {
     const iterations = items.length === 0 ? 1 : items.length
 
     for (let i = 0; i < iterations; i++) {
-      const operation = this.getNodeParameter('operation', i) as string
-
-      // ── getMe ──────────────────────────────────────────────────────
-      if (operation === 'getMe') {
-        const me = await client.getMe()
-        const m = me as any
-        returnData.push({
-          json: {
-            id: m.id?.toString() ?? null,
-            username: m.username ?? null,
-            first_name: m.firstName ?? null,
-            last_name: m.lastName ?? null,
-            phone: m.phone ?? null,
-            is_bot: m.bot ?? false,
-            verified: m.verified ?? false,
-            premium: m.premium ?? false,
-          } as IDataObject,
-          pairedItem: items.length ? { item: i } : undefined,
-        })
-        continue
-      }
-
-      // ── getDialogs ─────────────────────────────────────────────────
-      if (operation === 'getDialogs') {
-        const dialogFilter = this.getNodeParameter('dialogFilter', i, ['channel']) as string[]
-        const dialogLimit = this.getNodeParameter('dialogLimit', i, 200) as number
-        const dialogs = await client.getDialogs({ limit: dialogLimit })
-
-        for (const d of dialogs) {
-          const entity = d.entity as any
-          if (!entity) continue
-
-          let dialogType: string
-          if (entity.bot === true) dialogType = 'bot'
-          else if (entity.className === 'User') dialogType = 'user'
-          else if (entity.broadcast === true) dialogType = 'channel'
-          else if (entity.megagroup === true) dialogType = 'supergroup'
-          else if (entity.className === 'Chat') dialogType = 'group'
-          else dialogType = (entity.className || 'unknown').toLowerCase()
-
-          if (dialogFilter.length && !dialogFilter.includes(dialogType)) continue
-
-          returnData.push({
-            json: {
-              id: entity.id?.toString() ?? null,
-              type: dialogType,
-              username: entity.username ?? null,
-              title: entity.title ?? entity.firstName ?? null,
-              first_name: entity.firstName ?? null,
-              last_name: entity.lastName ?? null,
-              participants_count: entity.participantsCount ?? null,
-              verified: entity.verified ?? false,
-              scam: entity.scam ?? false,
-              unread_count: d.unreadCount ?? 0,
-              last_message_date: d.message?.date
-                ? new Date(d.message.date * 1000).toISOString()
-                : null,
-              last_message_text: (d.message as any)?.message?.slice(0, 200) ?? null,
-              link: entity.username ? `https://t.me/${entity.username}` : null,
-              for_whitelist: entity.username
-                ? `'${entity.username}'`
-                : `${entity.id?.toString()}`,
-            } as IDataObject,
-            pairedItem: items.length ? { item: i } : undefined,
-          })
-        }
-        continue
-      }
-
-      // ── Resolve peer (all remaining operations need a chat) ────────
-      const chatRaw = String(this.getNodeParameter('chat', i) ?? '').trim()
-      if (!chatRaw) {
-        throw new NodeOperationError(this.getNode(), 'Chat parameter is required', { itemIndex: i })
-      }
-
-      let peer: any
       try {
-        // Use BigInt for numeric IDs — Telegram IDs exceed Number.MAX_SAFE_INTEGER
-        peer = /^-?\d+$/.test(chatRaw)
-          ? await client.getEntity(BigInt(chatRaw) as unknown as any)
-          : await client.getEntity(chatRaw.replace(/^@/, ''))
-      } catch (error) {
-        // Don't echo chatRaw into the message to avoid leaking IDs into logs
-        throw new NodeOperationError(
-          this.getNode(),
-          `Cannot resolve chat: ${(error as Error).message}`,
-          { itemIndex: i }
-        )
-      }
+        const operation = this.getNodeParameter('operation', i) as string
 
-      const chatMeta = {
-        id: (peer as any).id?.toString() ?? null,
-        username: (peer as any).username ?? null,
-        title: (peer as any).title ?? (peer as any).firstName ?? null,
-        type:
-          (peer as any).broadcast === true
-            ? 'channel'
-            : (peer as any).megagroup === true
-              ? 'supergroup'
-              : (peer as any).className?.toLowerCase() ?? 'unknown',
-      }
-
-      // ── getChat ────────────────────────────────────────────────────
-      if (operation === 'getChat') {
-        returnData.push({
-          json: { chat: chatMeta, raw: peer as unknown as IDataObject } as IDataObject,
-          pairedItem: items.length ? { item: i } : undefined,
-        })
-        continue
-      }
-
-      // ── sendMessage ────────────────────────────────────────────────
-      if (operation === 'sendMessage') {
-        const text = this.getNodeParameter('messageText', i) as string
-        const parseMode = this.getNodeParameter('parseMode', i, 'none') as string
-        const disablePreview = this.getNodeParameter('disableWebPreview', i, true) as boolean
-
-        const sendOpts: IDataObject = { message: text, linkPreview: !disablePreview }
-        if (parseMode && parseMode !== 'none') sendOpts.parseMode = parseMode.toLowerCase()
-
-        const sent = await client.sendMessage(peer, sendOpts as any)
-        returnData.push({
-          json: {
-            ok: true,
-            message_id: sent.id,
-            chat: chatMeta,
-            sent_text: text,
-            date: sent.date,
-          } as IDataObject,
-          pairedItem: items.length ? { item: i } : undefined,
-        })
-        continue
-      }
-
-      // ── editMessage ────────────────────────────────────────────────
-      if (operation === 'editMessage') {
-        const messageId = this.getNodeParameter('messageId', i) as number
-        const newText = this.getNodeParameter('newText', i) as string
-        const parseMode = this.getNodeParameter('parseMode', i, 'none') as string
-
-        const editOpts: IDataObject = { message: messageId, text: newText }
-        if (parseMode && parseMode !== 'none') editOpts.parseMode = parseMode.toLowerCase()
-
-        await client.editMessage(peer, editOpts as any)
-        returnData.push({
-          json: {
-            ok: true,
-            message_id: messageId,
-            chat: chatMeta,
-            new_text: newText,
-          } as IDataObject,
-          pairedItem: items.length ? { item: i } : undefined,
-        })
-        continue
-      }
-
-      // ── deleteMessage ──────────────────────────────────────────────
-      if (operation === 'deleteMessage') {
-        const idsRaw = this.getNodeParameter('messageIds', i) as string
-        const revoke = this.getNodeParameter('revoke', i, true) as boolean
-        const ids = idsRaw.split(',').map((s) => parseInt(s.trim(), 10)).filter(Boolean)
-
-        if (ids.length === 0) {
-          throw new NodeOperationError(this.getNode(), 'No valid message IDs provided', { itemIndex: i })
-        }
-
-        await client.deleteMessages(peer, ids, { revoke })
-        returnData.push({
-          json: {
-            ok: true,
-            deleted_ids: ids,
-            revoke,
-            chat: chatMeta,
-          } as IDataObject,
-          pairedItem: items.length ? { item: i } : undefined,
-        })
-        continue
-      }
-
-      // ── forwardMessage ─────────────────────────────────────────────
-      if (operation === 'forwardMessage') {
-        const fromChatRaw = String(this.getNodeParameter('fromChat', i) ?? '').trim()
-        const idsRaw = this.getNodeParameter('forwardMessageIds', i) as string
-        const dropAuthor = this.getNodeParameter('dropAuthor', i, false) as boolean
-        const ids = idsRaw.split(',').map((s) => parseInt(s.trim(), 10)).filter(Boolean)
-
-        if (ids.length === 0) {
-          throw new NodeOperationError(this.getNode(), 'No valid message IDs provided', { itemIndex: i })
-        }
-
-        let fromPeer: any
-        try {
-          fromPeer = /^-?\d+$/.test(fromChatRaw)
-            ? await client.getEntity(BigInt(fromChatRaw) as unknown as any)
-            : await client.getEntity(fromChatRaw.replace(/^@/, ''))
-        } catch (error) {
-          throw new NodeOperationError(
-            this.getNode(),
-            `Cannot resolve source chat: ${(error as Error).message}`,
-            { itemIndex: i }
-          )
-        }
-
-        const forwarded = await client.forwardMessages(peer, {
-          messages: ids,
-          fromPeer,
-          dropAuthor,
-        } as any)
-
-        returnData.push({
-          json: {
-            ok: true,
-            forwarded_count: Array.isArray(forwarded) ? forwarded.length : 1,
-            source_ids: ids,
-            to_chat: chatMeta,
-          } as IDataObject,
-          pairedItem: items.length ? { item: i } : undefined,
-        })
-        continue
-      }
-
-      // ── joinChannel ────────────────────────────────────────────────
-      if (operation === 'joinChannel') {
-        await client.invoke(new JoinChannelRequest({ channel: peer }))
-        returnData.push({
-          json: { ok: true, action: 'joined', chat: chatMeta } as IDataObject,
-          pairedItem: items.length ? { item: i } : undefined,
-        })
-        continue
-      }
-
-      // ── leaveChannel ───────────────────────────────────────────────
-      if (operation === 'leaveChannel') {
-        await client.invoke(new LeaveChannelRequest({ channel: peer }))
-        returnData.push({
-          json: { ok: true, action: 'left', chat: chatMeta } as IDataObject,
-          pairedItem: items.length ? { item: i } : undefined,
-        })
-        continue
-      }
-
-      // ── markAsRead ─────────────────────────────────────────────────
-      if (operation === 'markAsRead') {
-        const maxId = this.getNodeParameter('messageId', i, 0) as number
-        await client.invoke(new ReadHistoryRequest({ peer, maxId }))
-        returnData.push({
-          json: { ok: true, marked_up_to: maxId, chat: chatMeta } as IDataObject,
-          pairedItem: items.length ? { item: i } : undefined,
-        })
-        continue
-      }
-
-      // ── getParticipants ────────────────────────────────────────────
-      if (operation === 'getParticipants') {
-        const participantsLimit = this.getNodeParameter('participantsLimit', i, 100) as number
-        const participants = await client.getParticipants(peer, { limit: participantsLimit })
-
-        for (const p of participants) {
-          const u = p as any
+        // ── getMe ────────────────────────────────────────────────────
+        // Run once regardless of how many input items there are
+        if (operation === 'getMe') {
+          const me = await client.getMe()
+          const m = me as any
           returnData.push({
             json: {
-              id: u.id?.toString() ?? null,
-              username: u.username ?? null,
-              first_name: u.firstName ?? null,
-              last_name: u.lastName ?? null,
-              phone: u.phone ?? null,
-              is_bot: u.bot ?? false,
-              verified: u.verified ?? false,
-              scam: u.scam ?? false,
-              deleted: u.deleted ?? false,
+              id: m.id?.toString() ?? null,
+              username: m.username ?? null,
+              first_name: m.firstName ?? null,
+              last_name: m.lastName ?? null,
+              phone: m.phone ?? null,
+              is_bot: m.bot ?? false,
+              verified: m.verified ?? false,
+              premium: m.premium ?? false,
             } as IDataObject,
             pairedItem: items.length ? { item: i } : undefined,
           })
+          break // result is always identical — no need to repeat per item
         }
-        continue
-      }
 
-      // ── searchMessages ─────────────────────────────────────────────
-      if (operation === 'searchMessages') {
-        const query = this.getNodeParameter('searchQuery', i) as string
-        const searchLimit = this.getNodeParameter('searchLimit', i, 20) as number
-        const outputFormat = this.getNodeParameter('outputFormat', i, 'simple') as string
+        // ── getDialogs ───────────────────────────────────────────────
+        // Run once regardless of how many input items there are
+        if (operation === 'getDialogs') {
+          const dialogFilter = this.getNodeParameter('dialogFilter', i, ['channel']) as string[]
+          const dialogLimit = this.getNodeParameter('dialogLimit', i, 200) as number
+          const dialogs = await client.getDialogs({ limit: dialogLimit })
 
-        const messages = await client.getMessages(peer, {
-          search: query,
-          limit: searchLimit,
-        } as any)
+          for (const d of dialogs) {
+            const entity = d.entity as any
+            if (!entity) continue
 
-        for (const msg of messages) {
-          if (outputFormat === 'raw') {
+            let dialogType: string
+            if (entity.bot === true) dialogType = 'bot'
+            else if (entity.className === 'User') dialogType = 'user'
+            else if (entity.broadcast === true) dialogType = 'channel'
+            else if (entity.megagroup === true) dialogType = 'supergroup'
+            else if (entity.className === 'Chat') dialogType = 'group'
+            else dialogType = (entity.className || 'unknown').toLowerCase()
+
+            if (dialogFilter.length && !dialogFilter.includes(dialogType)) continue
+
             returnData.push({
               json: {
-                chat: chatMeta,
-                message: JSON.parse(JSON.stringify(msg, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) as IDataObject,
-              },
-              pairedItem: items.length ? { item: i } : undefined,
-            })
-          } else {
-            returnData.push({
-              json: {
-                id: msg.id,
-                chat_id: chatMeta.id,
-                chat_username: chatMeta.username,
-                chat_title: chatMeta.title,
-                text: (msg as any).message ?? '',
-                date: (msg as any).date,
-                date_iso: (msg as any).date
-                  ? new Date((msg as any).date * 1000).toISOString()
+                id: entity.id?.toString() ?? null,
+                type: dialogType,
+                username: entity.username ?? null,
+                title: entity.title ?? entity.firstName ?? null,
+                first_name: entity.firstName ?? null,
+                last_name: entity.lastName ?? null,
+                participants_count: entity.participantsCount ?? null,
+                verified: entity.verified ?? false,
+                scam: entity.scam ?? false,
+                unread_count: d.unreadCount ?? 0,
+                last_message_date: d.message?.date
+                  ? new Date(d.message.date * 1000).toISOString()
                   : null,
-                has_media: !!(msg as any).media,
-                views: (msg as any).views ?? null,
-                link: chatMeta.username
-                  ? `https://t.me/${chatMeta.username}/${msg.id}`
-                  : null,
+                last_message_text: (d.message as any)?.message?.slice(0, 200) ?? null,
+                link: entity.username ? `https://t.me/${entity.username}` : null,
+                for_whitelist: entity.username
+                  ? `'${entity.username}'`
+                  : `${entity.id?.toString()}`,
               } as IDataObject,
               pairedItem: items.length ? { item: i } : undefined,
             })
           }
+          break // dialogs don't depend on input items — run once
         }
-        continue
-      }
 
-      // ── downloadMedia ──────────────────────────────────────────────
-      if (operation === 'downloadMedia') {
-        const messageId = this.getNodeParameter('messageId', i) as number
-        const binaryPropName = this.getNodeParameter('binaryPropertyName', i, 'data') as string
+        // ── Resolve peer (all remaining operations need a chat) ───────
+        const chatRaw = String(this.getNodeParameter('chat', i) ?? '').trim()
+        if (!chatRaw) {
+          throw new NodeOperationError(this.getNode(), 'Chat parameter is required', { itemIndex: i })
+        }
 
-        // Fetch the specific message
-        const msgs = await client.getMessages(peer, { ids: [messageId] } as any)
-        if (!msgs || msgs.length === 0 || !(msgs[0] as any).media) {
+        let peer: any
+        try {
+          // Use BigInt for numeric IDs — Telegram IDs can exceed Number.MAX_SAFE_INTEGER
+          peer = /^-?\d+$/.test(chatRaw)
+            ? await client.getEntity(BigInt(chatRaw) as unknown as any)
+            : await client.getEntity(chatRaw.replace(/^@/, ''))
+        } catch (error) {
+          // Don't echo chatRaw to avoid leaking IDs into logs
+          throw new NodeOperationError(
+            this.getNode(),
+            `Cannot resolve chat: ${(error as Error).message}`,
+            { itemIndex: i }
+          )
+        }
+
+        const chatMeta = {
+          id: (peer as any).id?.toString() ?? null,
+          username: (peer as any).username ?? null,
+          title: (peer as any).title ?? (peer as any).firstName ?? null,
+          type:
+            (peer as any).broadcast === true
+              ? 'channel'
+              : (peer as any).megagroup === true
+                ? 'supergroup'
+                : (peer as any).className?.toLowerCase() ?? 'unknown',
+        }
+
+        // ── getChat ──────────────────────────────────────────────────
+        if (operation === 'getChat') {
           returnData.push({
             json: {
-              ok: false,
-              message_id: messageId,
               chat: chatMeta,
-              error: 'Message not found or has no media',
+              // safeJson: converts BigInt → string, strips class methods
+              raw: safeJson(peer) as IDataObject,
             } as IDataObject,
             pairedItem: items.length ? { item: i } : undefined,
           })
           continue
         }
 
-        const msg = msgs[0] as any
-        // Check file size before downloading (document has size, photo does not)
-        const docSize = msg.media?.document?.size
-        if (docSize && Number(docSize) > DOWNLOAD_MAX_BYTES) {
-          throw new NodeOperationError(
-            this.getNode(),
-            `File too large to download: ${Math.round(Number(docSize) / 1024 / 1024)} MB (limit ${DOWNLOAD_MAX_BYTES / 1024 / 1024} MB)`,
-            { itemIndex: i },
-          )
-        }
+        // ── sendMessage ──────────────────────────────────────────────
+        if (operation === 'sendMessage') {
+          const text = this.getNodeParameter('messageText', i) as string
+          const parseMode = this.getNodeParameter('parseMode', i, 'none') as string
+          const disablePreview = this.getNodeParameter('disableWebPreview', i, true) as boolean
 
-        const buffer = await client.downloadMedia(msg, {}) as Buffer | undefined
+          const sendOpts: IDataObject = { message: text, linkPreview: !disablePreview }
+          if (parseMode && parseMode !== 'none') sendOpts.parseMode = parseMode.toLowerCase()
 
-        if (!buffer) {
+          const sent = await client.sendMessage(peer, sendOpts as any)
           returnData.push({
             json: {
-              ok: false,
-              message_id: messageId,
+              ok: true,
+              message_id: sent.id,
               chat: chatMeta,
-              error: 'Media download returned empty',
+              sent_text: text,
+              date: sent.date,
             } as IDataObject,
             pairedItem: items.length ? { item: i } : undefined,
           })
           continue
         }
 
-        if (buffer.length > DOWNLOAD_MAX_BYTES) {
-          throw new NodeOperationError(
-            this.getNode(),
-            `Downloaded file exceeds size limit of ${DOWNLOAD_MAX_BYTES / 1024 / 1024} MB`,
-            { itemIndex: i },
+        // ── editMessage ──────────────────────────────────────────────
+        if (operation === 'editMessage') {
+          const messageId = this.getNodeParameter('messageId', i) as number
+          const newText = this.getNodeParameter('newText', i) as string
+          const parseMode = this.getNodeParameter('parseMode', i, 'none') as string
+
+          const editOpts: IDataObject = { message: messageId, text: newText }
+          if (parseMode && parseMode !== 'none') editOpts.parseMode = parseMode.toLowerCase()
+
+          await client.editMessage(peer, editOpts as any)
+          returnData.push({
+            json: {
+              ok: true,
+              message_id: messageId,
+              chat: chatMeta,
+              new_text: newText,
+            } as IDataObject,
+            pairedItem: items.length ? { item: i } : undefined,
+          })
+          continue
+        }
+
+        // ── deleteMessage ────────────────────────────────────────────
+        if (operation === 'deleteMessage') {
+          const idsRaw = this.getNodeParameter('messageIds', i) as string
+          const revoke = this.getNodeParameter('revoke', i, true) as boolean
+          const ids = idsRaw
+            .split(',')
+            .map((s) => parseInt(s.trim(), 10))
+            .filter((n) => !isNaN(n) && n > 0)
+
+          if (ids.length === 0) {
+            throw new NodeOperationError(this.getNode(), 'No valid message IDs provided', { itemIndex: i })
+          }
+
+          await client.deleteMessages(peer, ids, { revoke })
+          returnData.push({
+            json: {
+              ok: true,
+              deleted_ids: ids,
+              revoke,
+              chat: chatMeta,
+            } as IDataObject,
+            pairedItem: items.length ? { item: i } : undefined,
+          })
+          continue
+        }
+
+        // ── forwardMessage ───────────────────────────────────────────
+        if (operation === 'forwardMessage') {
+          const fromChatRaw = String(this.getNodeParameter('fromChat', i) ?? '').trim()
+          const idsRaw = this.getNodeParameter('forwardMessageIds', i) as string
+          const dropAuthor = this.getNodeParameter('dropAuthor', i, false) as boolean
+          const ids = idsRaw
+            .split(',')
+            .map((s) => parseInt(s.trim(), 10))
+            .filter((n) => !isNaN(n) && n > 0)
+
+          if (ids.length === 0) {
+            throw new NodeOperationError(this.getNode(), 'No valid message IDs provided', { itemIndex: i })
+          }
+
+          let fromPeer: any
+          try {
+            fromPeer = /^-?\d+$/.test(fromChatRaw)
+              ? await client.getEntity(BigInt(fromChatRaw) as unknown as any)
+              : await client.getEntity(fromChatRaw.replace(/^@/, ''))
+          } catch (error) {
+            throw new NodeOperationError(
+              this.getNode(),
+              `Cannot resolve source chat: ${(error as Error).message}`,
+              { itemIndex: i }
+            )
+          }
+
+          const forwarded = await client.forwardMessages(peer, {
+            messages: ids,
+            fromPeer,
+            dropAuthor,
+          } as any)
+
+          returnData.push({
+            json: {
+              ok: true,
+              forwarded_count: Array.isArray(forwarded) ? forwarded.length : 1,
+              source_ids: ids,
+              to_chat: chatMeta,
+            } as IDataObject,
+            pairedItem: items.length ? { item: i } : undefined,
+          })
+          continue
+        }
+
+        // ── joinChannel ──────────────────────────────────────────────
+        if (operation === 'joinChannel') {
+          await client.invoke(new JoinChannelRequest({ channel: peer }))
+          returnData.push({
+            json: { ok: true, action: 'joined', chat: chatMeta } as IDataObject,
+            pairedItem: items.length ? { item: i } : undefined,
+          })
+          continue
+        }
+
+        // ── leaveChannel ─────────────────────────────────────────────
+        if (operation === 'leaveChannel') {
+          await client.invoke(new LeaveChannelRequest({ channel: peer }))
+          returnData.push({
+            json: { ok: true, action: 'left', chat: chatMeta } as IDataObject,
+            pairedItem: items.length ? { item: i } : undefined,
+          })
+          continue
+        }
+
+        // ── markAsRead ───────────────────────────────────────────────
+        if (operation === 'markAsRead') {
+          const maxId = this.getNodeParameter('upToMessageId', i, 0) as number
+          await client.invoke(new ReadHistoryRequest({ peer, maxId }))
+          returnData.push({
+            json: { ok: true, marked_up_to: maxId, chat: chatMeta } as IDataObject,
+            pairedItem: items.length ? { item: i } : undefined,
+          })
+          continue
+        }
+
+        // ── getParticipants ──────────────────────────────────────────
+        if (operation === 'getParticipants') {
+          const participantsLimit = this.getNodeParameter('participantsLimit', i, 100) as number
+          const participants = await client.getParticipants(peer, { limit: participantsLimit })
+
+          for (const p of participants) {
+            const u = p as any
+            returnData.push({
+              json: {
+                id: u.id?.toString() ?? null,
+                username: u.username ?? null,
+                first_name: u.firstName ?? null,
+                last_name: u.lastName ?? null,
+                // phone intentionally omitted — privacy
+                is_bot: u.bot ?? false,
+                verified: u.verified ?? false,
+                scam: u.scam ?? false,
+                deleted: u.deleted ?? false,
+              } as IDataObject,
+              pairedItem: items.length ? { item: i } : undefined,
+            })
+          }
+          continue
+        }
+
+        // ── searchMessages ───────────────────────────────────────────
+        if (operation === 'searchMessages') {
+          const query = this.getNodeParameter('searchQuery', i) as string
+          if (!query.trim()) {
+            throw new NodeOperationError(
+              this.getNode(),
+              'Search Query cannot be empty',
+              { itemIndex: i }
+            )
+          }
+          const searchLimit = this.getNodeParameter('searchLimit', i, 20) as number
+          const outputFormat = this.getNodeParameter('outputFormat', i, 'simple') as string
+
+          const messages = await client.getMessages(peer, {
+            search: query,
+            limit: searchLimit,
+          } as any)
+
+          for (const msg of messages) {
+            if (outputFormat === 'raw') {
+              returnData.push({
+                json: {
+                  chat: chatMeta,
+                  message: safeJson(msg) as IDataObject,
+                },
+                pairedItem: items.length ? { item: i } : undefined,
+              })
+            } else {
+              returnData.push({
+                json: {
+                  id: msg.id,
+                  chat_id: chatMeta.id,
+                  chat_username: chatMeta.username,
+                  chat_title: chatMeta.title,
+                  text: (msg as any).message ?? '',
+                  date: (msg as any).date,
+                  date_iso: (msg as any).date
+                    ? new Date((msg as any).date * 1000).toISOString()
+                    : null,
+                  has_media: !!(msg as any).media,
+                  views: (msg as any).views ?? null,
+                  link: chatMeta.username
+                    ? `https://t.me/${chatMeta.username}/${msg.id}`
+                    : null,
+                } as IDataObject,
+                pairedItem: items.length ? { item: i } : undefined,
+              })
+            }
+          }
+          continue
+        }
+
+        // ── downloadMedia ────────────────────────────────────────────
+        if (operation === 'downloadMedia') {
+          const messageId = this.getNodeParameter('messageId', i) as number
+          const binaryPropName = this.getNodeParameter('binaryPropertyName', i, 'data') as string
+
+          // Validate binary property name to prevent prototype pollution
+          if (!/^[a-zA-Z0-9_]+$/.test(binaryPropName)) {
+            throw new NodeOperationError(
+              this.getNode(),
+              'Binary Property Name must contain only letters, numbers, and underscores',
+              { itemIndex: i }
+            )
+          }
+
+          const msgs = await client.getMessages(peer, { ids: [messageId] } as any)
+          if (!msgs || msgs.length === 0 || !(msgs[0] as any).media) {
+            returnData.push({
+              json: {
+                ok: false,
+                message_id: messageId,
+                chat: chatMeta,
+                error: 'Message not found or has no media',
+              } as IDataObject,
+              pairedItem: items.length ? { item: i } : undefined,
+            })
+            continue
+          }
+
+          const msg = msgs[0] as any
+
+          // Check file size before downloading (document has size, photo does not)
+          const docSize = msg.media?.document?.size
+          if (docSize && Number(docSize) > DOWNLOAD_MAX_BYTES) {
+            throw new NodeOperationError(
+              this.getNode(),
+              `File too large: ${Math.round(Number(docSize) / 1024 / 1024)} MB (limit ${DOWNLOAD_MAX_BYTES / 1024 / 1024} MB)`,
+              { itemIndex: i }
+            )
+          }
+
+          const buffer = (await client.downloadMedia(msg, {})) as Buffer | undefined
+
+          if (!buffer) {
+            returnData.push({
+              json: {
+                ok: false,
+                message_id: messageId,
+                chat: chatMeta,
+                error: 'Media download returned empty',
+              } as IDataObject,
+              pairedItem: items.length ? { item: i } : undefined,
+            })
+            continue
+          }
+
+          if (buffer.length > DOWNLOAD_MAX_BYTES) {
+            throw new NodeOperationError(
+              this.getNode(),
+              `Downloaded file exceeds size limit of ${DOWNLOAD_MAX_BYTES / 1024 / 1024} MB`,
+              { itemIndex: i }
+            )
+          }
+
+          const media = msg.media
+          let mimeType = 'application/octet-stream'
+          let fileName = `telegram_media_${messageId}`
+
+          if (media?.photo) {
+            mimeType = 'image/jpeg'
+            fileName = `photo_${messageId}.jpg`
+          } else if (media?.document) {
+            const doc = media.document
+            mimeType = doc.mimeType ?? mimeType
+            const nameAttr = doc.attributes?.find((a: any) => a.fileName)
+            fileName = nameAttr?.fileName ?? `document_${messageId}`
+          }
+
+          const binaryData = await this.helpers.prepareBinaryData(
+            Buffer.from(buffer),
+            fileName,
+            mimeType
           )
+
+          returnData.push({
+            json: {
+              ok: true,
+              message_id: messageId,
+              chat: chatMeta,
+              file_name: fileName,
+              mime_type: mimeType,
+              size_bytes: buffer.length,
+            } as IDataObject,
+            binary: { [binaryPropName]: binaryData },
+            pairedItem: items.length ? { item: i } : undefined,
+          })
+          continue
         }
 
-        // Detect mime type and filename from media object
-        const media = msg.media
-        let mimeType = 'application/octet-stream'
-        let fileName = `telegram_media_${messageId}`
+        // ── getHistory (default) ─────────────────────────────────────
+        if (operation === 'getHistory') {
+          const limit = this.getNodeParameter('limit', i) as number
+          const minId = this.getNodeParameter('minId', i) as number
+          const outputFormat = this.getNodeParameter('outputFormat', i) as string
 
-        if (media?.photo) {
-          mimeType = 'image/jpeg'
-          fileName = `photo_${messageId}.jpg`
-        } else if (media?.document) {
-          const doc = media.document
-          mimeType = doc.mimeType ?? mimeType
-          const nameAttr = doc.attributes?.find((a: any) => a.fileName)
-          fileName = nameAttr?.fileName ?? `document_${messageId}`
+          const opts: IDataObject = { limit }
+          if (minId > 0) opts.minId = minId
+
+          const messages = await client.getMessages(peer, opts as any)
+
+          for (const msg of messages) {
+            if (outputFormat === 'raw') {
+              returnData.push({
+                json: {
+                  chat: chatMeta,
+                  message: safeJson(msg) as IDataObject,
+                },
+                pairedItem: items.length ? { item: i } : undefined,
+              })
+            } else {
+              returnData.push({
+                json: {
+                  id: msg.id,
+                  chat_id: chatMeta.id,
+                  chat_username: chatMeta.username,
+                  chat_title: chatMeta.title,
+                  chat_type: chatMeta.type,
+                  text: (msg as any).message ?? '',
+                  date: (msg as any).date,
+                  date_iso: (msg as any).date
+                    ? new Date((msg as any).date * 1000).toISOString()
+                    : null,
+                  has_media: !!(msg as any).media,
+                  views: (msg as any).views ?? null,
+                  forwards: (msg as any).forwards ?? null,
+                  link: chatMeta.username
+                    ? `https://t.me/${chatMeta.username}/${msg.id}`
+                    : null,
+                } as IDataObject,
+                pairedItem: items.length ? { item: i } : undefined,
+              })
+            }
+          }
+          continue
         }
 
-        const binaryData = await this.helpers.prepareBinaryData(
-          Buffer.from(buffer),
-          fileName,
-          mimeType,
+        // ── Unknown operation — explicit error, no silent fallthrough ─
+        throw new NodeOperationError(
+          this.getNode(),
+          `Unknown operation: "${operation}"`,
+          { itemIndex: i }
         )
 
-        returnData.push({
-          json: {
-            ok: true,
-            message_id: messageId,
-            chat: chatMeta,
-            file_name: fileName,
-            mime_type: mimeType,
-            size_bytes: buffer.length,
-          } as IDataObject,
-          binary: { [binaryPropName]: binaryData },
-          pairedItem: items.length ? { item: i } : undefined,
-        })
-        continue
-      }
-
-      // ── getHistory (default) ───────────────────────────────────────
-      const limit = this.getNodeParameter('limit', i) as number
-      const minId = this.getNodeParameter('minId', i) as number
-      const outputFormat = this.getNodeParameter('outputFormat', i) as string
-
-      const opts: IDataObject = { limit }
-      if (minId > 0) opts.minId = minId
-
-      const messages = await client.getMessages(peer, opts as any)
-
-      for (const msg of messages) {
-        if (outputFormat === 'raw') {
+      } catch (error) {
+        if (this.continueOnFail()) {
           returnData.push({
-            json: {
-              chat: chatMeta,
-              message: JSON.parse(JSON.stringify(msg, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) as IDataObject,
-            },
-            pairedItem: items.length ? { item: i } : undefined,
+            json: { error: (error as Error).message },
+            pairedItem: { item: i },
           })
-        } else {
-          returnData.push({
-            json: {
-              id: msg.id,
-              chat_id: chatMeta.id,
-              chat_username: chatMeta.username,
-              chat_title: chatMeta.title,
-              chat_type: chatMeta.type,
-              text: (msg as any).message ?? '',
-              date: (msg as any).date,
-              date_iso: (msg as any).date
-                ? new Date((msg as any).date * 1000).toISOString()
-                : null,
-              has_media: !!(msg as any).media,
-              views: (msg as any).views ?? null,
-              forwards: (msg as any).forwards ?? null,
-              link: chatMeta.username
-                ? `https://t.me/${chatMeta.username}/${msg.id}`
-                : null,
-            } as IDataObject,
-            pairedItem: items.length ? { item: i } : undefined,
-          })
+          continue
         }
+        throw error
       }
     }
 
