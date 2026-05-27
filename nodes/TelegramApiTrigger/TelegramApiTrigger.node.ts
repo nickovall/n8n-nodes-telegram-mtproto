@@ -5,7 +5,6 @@ import {
   INodeTypeDescription,
   ITriggerFunctions,
   ITriggerResponse,
-  NodeConnectionType,
 } from 'n8n-workflow'
 import { TelegramConnectionManager, TelegramCredentials } from './TelegramConnectionManager'
 import { NewMessage, NewMessageEvent } from 'telegram/events'
@@ -24,7 +23,7 @@ export class TelegramApiTrigger implements INodeType {
       name: 'Telegram MTPROTO API Trigger',
     },
     inputs: [],
-    outputs: [NodeConnectionType.Main],
+    outputs: ['main'],
     credentials: [
       {
         name: 'telegramMTPROTOApi',

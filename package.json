@@ -1,7 +1,7 @@
 {
   "name": "n8n-nodes-telegram-mtproto",
-  "version": "0.1.19",
-  "description": "Telegram MTPROTO API integration for n8n - Real-time new message listening and automation",
+  "version": "0.2.3",
+  "description": "Telegram MTPROTO API integration for n8n - Real-time trigger + on-demand read action",
   "keywords": [
     "n8n-community-node-package",
     "telegram",
@@ -16,11 +16,11 @@
   "license": "MIT",
   "homepage": "",
   "author": {
-    "name": "vzxp"
+    "name": "nickovall"
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/veezex/n8n-nodes-telegram-mtproto.git"
+    "url": "https://github.com/nickovall/n8n-nodes-telegram-mtproto.git"
   },
   "engines": {
     "bun": ">=1.00"
@@ -45,7 +45,8 @@
       "dist/credentials/TelegramMTPROTOApi.credentials.js"
     ],
     "nodes": [
-      "dist/nodes/TelegramApiTrigger/TelegramApiTrigger.node.js"
+      "dist/nodes/TelegramApiTrigger/TelegramApiTrigger.node.js",
+      "dist/nodes/TelegramApiAction/TelegramApiAction.node.js"
     ]
   },
   "devDependencies": {
