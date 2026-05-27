@@ -11,6 +11,16 @@ import {
   TelegramCredentials,
 } from '../TelegramApiTrigger/TelegramConnectionManager'
 
+// Top-level TL imports — fail fast at load time, not at runtime inside execute()
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { JoinChannelRequest } = require('telegram/tl/functions/channels')
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { LeaveChannelRequest } = require('telegram/tl/functions/channels')
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { ReadHistoryRequest } = require('telegram/tl/functions/messages')
+
+const DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024 // 50 MB hard limit
+
 // Action node that reuses the same MTProto credential and singleton connection
 // manager as the trigger node, so the session string is shared.
 export class TelegramApiAction implements INodeType {
@@ -458,13 +468,15 @@ export class TelegramApiAction implements INodeType {
 
       let peer: any
       try {
+        // Use BigInt for numeric IDs — Telegram IDs exceed Number.MAX_SAFE_INTEGER
         peer = /^-?\d+$/.test(chatRaw)
-          ? await client.getEntity(parseInt(chatRaw, 10) as unknown as any)
+          ? await client.getEntity(BigInt(chatRaw) as unknown as any)
           : await client.getEntity(chatRaw.replace(/^@/, ''))
       } catch (error) {
+        // Don't echo chatRaw into the message to avoid leaking IDs into logs
         throw new NodeOperationError(
           this.getNode(),
-          `Cannot resolve chat "${chatRaw}": ${(error as Error).message}`,
+          `Cannot resolve chat: ${(error as Error).message}`,
           { itemIndex: i }
         )
       }
@@ -572,12 +584,12 @@ export class TelegramApiAction implements INodeType {
         let fromPeer: any
         try {
           fromPeer = /^-?\d+$/.test(fromChatRaw)
-            ? await client.getEntity(parseInt(fromChatRaw, 10) as unknown as any)
+            ? await client.getEntity(BigInt(fromChatRaw) as unknown as any)
             : await client.getEntity(fromChatRaw.replace(/^@/, ''))
         } catch (error) {
           throw new NodeOperationError(
             this.getNode(),
-            `Cannot resolve source chat "${fromChatRaw}": ${(error as Error).message}`,
+            `Cannot resolve source chat: ${(error as Error).message}`,
             { itemIndex: i }
           )
         }
@@ -602,7 +614,6 @@ export class TelegramApiAction implements INodeType {
 
       // ── joinChannel ────────────────────────────────────────────────
       if (operation === 'joinChannel') {
-        const { JoinChannelRequest } = require('telegram/tl/functions/channels')
         await client.invoke(new JoinChannelRequest({ channel: peer }))
         returnData.push({
           json: { ok: true, action: 'joined', chat: chatMeta } as IDataObject,
@@ -613,7 +624,6 @@ export class TelegramApiAction implements INodeType {
 
       // ── leaveChannel ───────────────────────────────────────────────
       if (operation === 'leaveChannel') {
-        const { LeaveChannelRequest } = require('telegram/tl/functions/channels')
         await client.invoke(new LeaveChannelRequest({ channel: peer }))
         returnData.push({
           json: { ok: true, action: 'left', chat: chatMeta } as IDataObject,
@@ -625,7 +635,6 @@ export class TelegramApiAction implements INodeType {
       // ── markAsRead ─────────────────────────────────────────────────
       if (operation === 'markAsRead') {
         const maxId = this.getNodeParameter('messageId', i, 0) as number
-        const { ReadHistoryRequest } = require('telegram/tl/functions/messages')
         await client.invoke(new ReadHistoryRequest({ peer, maxId }))
         returnData.push({
           json: { ok: true, marked_up_to: maxId, chat: chatMeta } as IDataObject,
@@ -675,7 +684,7 @@ export class TelegramApiAction implements INodeType {
             returnData.push({
               json: {
                 chat: chatMeta,
-                message: JSON.parse(JSON.stringify(msg)) as IDataObject,
+                message: JSON.parse(JSON.stringify(msg, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) as IDataObject,
               },
               pairedItem: items.length ? { item: i } : undefined,
             })
@@ -725,6 +734,16 @@ export class TelegramApiAction implements INodeType {
         }
 
         const msg = msgs[0] as any
+        // Check file size before downloading (document has size, photo does not)
+        const docSize = msg.media?.document?.size
+        if (docSize && Number(docSize) > DOWNLOAD_MAX_BYTES) {
+          throw new NodeOperationError(
+            this.getNode(),
+            `File too large to download: ${Math.round(Number(docSize) / 1024 / 1024)} MB (limit ${DOWNLOAD_MAX_BYTES / 1024 / 1024} MB)`,
+            { itemIndex: i },
+          )
+        }
+
         const buffer = await client.downloadMedia(msg, {}) as Buffer | undefined
 
         if (!buffer) {
@@ -738,6 +757,14 @@ export class TelegramApiAction implements INodeType {
             pairedItem: items.length ? { item: i } : undefined,
           })
           continue
+        }
+
+        if (buffer.length > DOWNLOAD_MAX_BYTES) {
+          throw new NodeOperationError(
+            this.getNode(),
+            `Downloaded file exceeds size limit of ${DOWNLOAD_MAX_BYTES / 1024 / 1024} MB`,
+            { itemIndex: i },
+          )
         }
 
         // Detect mime type and filename from media object
@@ -791,7 +818,7 @@ export class TelegramApiAction implements INodeType {
           returnData.push({
             json: {
               chat: chatMeta,
-              message: JSON.parse(JSON.stringify(msg)) as IDataObject,
+              message: JSON.parse(JSON.stringify(msg, (_k, v) => (typeof v === 'bigint' ? v.toString() : v))) as IDataObject,
             },
             pairedItem: items.length ? { item: i } : undefined,
           })
