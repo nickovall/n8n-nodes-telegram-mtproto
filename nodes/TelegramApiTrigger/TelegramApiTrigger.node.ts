@@ -45,6 +45,21 @@ export class TelegramApiTrigger implements INodeType {
       //   // eslint-disable-next-line n8n-nodes-base/node-param-default-wrong-for-multi-options
       //   default: defaultEvents,
       // },
+      {
+        displayName: 'Only Private Chats',
+        name: 'privateOnly',
+        type: 'boolean',
+        default: false,
+        description:
+          'Whether to emit only direct messages. Group and channel messages are dropped before the workflow runs.',
+      },
+      {
+        displayName: 'Only Incoming',
+        name: 'incomingOnly',
+        type: 'boolean',
+        default: false,
+        description: 'Whether to ignore messages sent by the authenticated account itself',
+      },
     ],
   }
 
@@ -71,8 +86,14 @@ export class TelegramApiTrigger implements INodeType {
       this.emit([this.helpers.returnJsonArray([data])])
     }
 
+    const privateOnly = this.getNodeParameter('privateOnly', false) as boolean
+    const incomingOnly = this.getNodeParameter('incomingOnly', false) as boolean
+
     // Event handler for new messages
     const handleNewMessage = async (event: NewMessageEvent) => {
+      // Filter before getEntity: busy groups would otherwise cost an API call per message
+      if (privateOnly && !event.isPrivate) return
+      if (incomingOnly && (event.message as any).out) return
       try {
         const msg = event.message as any
         const peer = await client.getEntity(event.message.peerId)

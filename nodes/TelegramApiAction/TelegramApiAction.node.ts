@@ -76,6 +76,12 @@ export class TelegramApiAction implements INodeType {
             action: 'Get participants',
           },
           {
+            name: 'Get Pinned Messages',
+            value: 'getPinned',
+            description: 'Fetch pinned messages of a chat/channel (rules, prices, announcements)',
+            action: 'Get pinned messages',
+          },
+          {
             name: 'List My Dialogs',
             value: 'getDialogs',
             description: 'List all chats/channels the account is subscribed to',
@@ -150,7 +156,7 @@ export class TelegramApiAction implements INodeType {
         displayOptions: {
           show: {
             operation: [
-              'getHistory', 'getChat', 'sendMessage', 'searchMessages',
+              'getHistory', 'getChat', 'getPinned', 'sendMessage', 'searchMessages',
               'markAsRead', 'getParticipants', 'editMessage', 'deleteMessage',
               'forwardMessage', 'joinChannel', 'leaveChannel', 'downloadMedia',
             ],
@@ -224,7 +230,18 @@ export class TelegramApiAction implements INodeType {
           { name: 'Full Raw', value: 'raw', description: 'Full gramjs message object' },
         ],
         default: 'simple',
-        displayOptions: { show: { operation: ['getHistory', 'searchMessages'] } },
+        displayOptions: { show: { operation: ['getHistory', 'searchMessages', 'getPinned'] } },
+      },
+
+      // ── getPinned ────────────────────────────────────────────────────
+      {
+        displayName: 'Pinned Limit',
+        name: 'pinnedLimit',
+        type: 'number',
+        default: 20,
+        typeOptions: { minValue: 1, maxValue: 100 },
+        displayOptions: { show: { operation: ['getPinned'] } },
+        description: 'Maximum pinned messages to fetch (newest first)',
       },
 
       // ── getDialogs ───────────────────────────────────────────────────
@@ -739,6 +756,41 @@ export class TelegramApiAction implements INodeType {
                 pairedItem: items.length ? { item: i } : undefined,
               })
             }
+          }
+          continue
+        }
+
+        // ── getPinned ────────────────────────────────────────────────
+        if (operation === 'getPinned') {
+          const pinnedLimit = this.getNodeParameter('pinnedLimit', i, 20) as number
+          const outputFormat = this.getNodeParameter('outputFormat', i, 'simple') as string
+
+          const messages = await client.getMessages(peer, {
+            filter: new TelegramApi.InputMessagesFilterPinned(),
+            limit: pinnedLimit,
+          } as any)
+
+          for (const msg of messages) {
+            returnData.push({
+              json: (outputFormat === 'raw'
+                ? { chat: chatMeta, message: safeJson(msg) }
+                : {
+                    id: msg.id,
+                    chat_id: chatMeta.id,
+                    chat_username: chatMeta.username,
+                    chat_title: chatMeta.title,
+                    text: (msg as any).message ?? '',
+                    date: (msg as any).date,
+                    date_iso: (msg as any).date
+                      ? new Date((msg as any).date * 1000).toISOString()
+                      : null,
+                    has_media: !!(msg as any).media,
+                    link: chatMeta.username
+                      ? `https://t.me/${chatMeta.username}/${msg.id}`
+                      : null,
+                  }) as IDataObject,
+              pairedItem: items.length ? { item: i } : undefined,
+            })
           }
           continue
         }
