@@ -10,6 +10,7 @@ import {
   TelegramConnectionManager,
   TelegramCredentials,
 } from '../TelegramApiTrigger/TelegramConnectionManager'
+import { CustomFile } from 'telegram/client/uploads'
 
 // TL functions via telegram.Api — the correct path for gramjs v2.x
 // (telegram/tl/functions/* sub-paths do not exist in the published build)
@@ -17,6 +18,7 @@ import {
 const { Api: TelegramApi } = require('telegram')
 
 const DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024 // 50 MB hard limit
+const UPLOAD_MAX_BYTES = 2000 * 1024 * 1024 // Telegram's upload cap for non-premium accounts
 
 // Safe serializer: handles BigInt and strips gramjs class methods
 const safeJson = (obj: unknown): unknown =>
@@ -137,6 +139,12 @@ export class TelegramApiAction implements INodeType {
             action: 'Mark as read',
           },
           {
+            name: 'Send File',
+            value: 'sendFile',
+            description: 'Send a file (video, photo, document) from an input binary property',
+            action: 'Send file',
+          },
+          {
             name: 'Send Message',
             value: 'sendMessage',
             description: 'Send a text message to a chat (or "me" for Saved Messages)',
@@ -158,7 +166,7 @@ export class TelegramApiAction implements INodeType {
             operation: [
               'getHistory', 'getChat', 'getPinned', 'sendMessage', 'searchMessages',
               'markAsRead', 'getParticipants', 'editMessage', 'deleteMessage',
-              'forwardMessage', 'joinChannel', 'leaveChannel', 'downloadMedia',
+              'forwardMessage', 'joinChannel', 'leaveChannel', 'downloadMedia', 'sendFile',
             ],
           },
         },
@@ -182,7 +190,7 @@ export class TelegramApiAction implements INodeType {
         displayName: 'Parse Mode',
         name: 'parseMode',
         type: 'options',
-        displayOptions: { show: { operation: ['sendMessage', 'editMessage'] } },
+        displayOptions: { show: { operation: ['sendMessage', 'editMessage', 'sendFile'] } },
         options: [
           { name: 'None', value: 'none' },
           { name: 'Markdown', value: 'Markdown' },
@@ -394,6 +402,60 @@ export class TelegramApiAction implements INodeType {
         displayOptions: { show: { operation: ['downloadMedia'] } },
         description: 'Name of the binary property to write the downloaded file into',
       },
+
+      // ── sendFile ─────────────────────────────────────────────────────
+      {
+        displayName: 'Binary Property Name',
+        name: 'binaryPropertyName',
+        type: 'string',
+        default: 'data',
+        displayOptions: { show: { operation: ['sendFile'] } },
+        description: 'Name of the input binary property that holds the file to send',
+      },
+      {
+        displayName: 'Caption',
+        name: 'caption',
+        type: 'string',
+        default: '',
+        typeOptions: { rows: 3 },
+        displayOptions: { show: { operation: ['sendFile'] } },
+        description: 'Optional text shown under the file',
+      },
+      {
+        displayName: 'Send As Document',
+        name: 'forceDocument',
+        type: 'boolean',
+        default: false,
+        displayOptions: { show: { operation: ['sendFile'] } },
+        description:
+          'Whether to send as a document without Telegram recompression. Off: videos and photos are sent as media.',
+      },
+      {
+        displayName: 'Video Width',
+        name: 'videoWidth',
+        type: 'number',
+        default: 0,
+        displayOptions: { show: { operation: ['sendFile'], forceDocument: [false] } },
+        description:
+          'Video frame width in pixels. Gramjs does not read video metadata, so without width, height and duration Telegram shows the video as 1×1 with 0:00. 0 = not set.',
+      },
+      {
+        displayName: 'Video Height',
+        name: 'videoHeight',
+        type: 'number',
+        default: 0,
+        displayOptions: { show: { operation: ['sendFile'], forceDocument: [false] } },
+        description: 'Video frame height in pixels. 0 = not set.',
+      },
+      {
+        displayName: 'Video Duration (Seconds)',
+        name: 'videoDuration',
+        type: 'number',
+        default: 0,
+        typeOptions: { numberPrecision: 2 },
+        displayOptions: { show: { operation: ['sendFile'], forceDocument: [false] } },
+        description: 'Video duration in seconds. 0 = not set.',
+      },
     ],
   }
 
@@ -552,6 +614,82 @@ export class TelegramApiAction implements INodeType {
               message_id: sent.id,
               chat: chatMeta,
               sent_text: text,
+              date: sent.date,
+            } as IDataObject,
+            pairedItem: items.length ? { item: i } : undefined,
+          })
+          continue
+        }
+
+        // ── sendFile ─────────────────────────────────────────────────
+        if (operation === 'sendFile') {
+          const binaryPropName = this.getNodeParameter('binaryPropertyName', i, 'data') as string
+
+          // Validate binary property name to prevent prototype pollution
+          if (!/^[a-zA-Z0-9_]+$/.test(binaryPropName)) {
+            throw new NodeOperationError(
+              this.getNode(),
+              'Binary Property Name must contain only letters, numbers, and underscores',
+              { itemIndex: i }
+            )
+          }
+
+          const binaryMeta = this.helpers.assertBinaryData(i, binaryPropName)
+          const buffer = await this.helpers.getBinaryDataBuffer(i, binaryPropName)
+
+          if (!buffer || buffer.length === 0) {
+            throw new NodeOperationError(this.getNode(), 'Binary file is empty', { itemIndex: i })
+          }
+          if (buffer.length > UPLOAD_MAX_BYTES) {
+            throw new NodeOperationError(
+              this.getNode(),
+              `File too large: ${Math.round(buffer.length / 1024 / 1024)} MB (limit ${UPLOAD_MAX_BYTES / 1024 / 1024} MB)`,
+              { itemIndex: i }
+            )
+          }
+
+          // gramjs infers photo/video/document from the file name extension
+          const fileName =
+            binaryMeta.fileName ||
+            (binaryMeta.fileExtension ? `file.${binaryMeta.fileExtension}` : 'file')
+          const mimeType = binaryMeta.mimeType || 'application/octet-stream'
+          const caption = this.getNodeParameter('caption', i, '') as string
+          const parseMode = this.getNodeParameter('parseMode', i, 'none') as string
+          const forceDocument = this.getNodeParameter('forceDocument', i, false) as boolean
+
+          const sendOpts: IDataObject = {
+            file: new CustomFile(fileName, buffer.length, '', buffer),
+            forceDocument,
+          }
+          if (caption) sendOpts.caption = caption
+          if (caption && parseMode && parseMode !== 'none') sendOpts.parseMode = parseMode.toLowerCase()
+          if (!forceDocument && mimeType.startsWith('video/')) {
+            sendOpts.supportsStreaming = true
+            const w = this.getNodeParameter('videoWidth', i, 0) as number
+            const h = this.getNodeParameter('videoHeight', i, 0) as number
+            const duration = this.getNodeParameter('videoDuration', i, 0) as number
+            if (w > 0 || h > 0 || duration > 0) {
+              // Overrides gramjs' inferred 1×1, 0:00 video attribute
+              sendOpts.attributes = [
+                new TelegramApi.DocumentAttributeVideo({
+                  w: w > 0 ? Math.round(w) : 1,
+                  h: h > 0 ? Math.round(h) : 1,
+                  duration: duration > 0 ? duration : 0,
+                  supportsStreaming: true,
+                }),
+              ]
+            }
+          }
+
+          const sent = await client.sendFile(peer, sendOpts as any)
+          returnData.push({
+            json: {
+              ok: true,
+              message_id: sent.id,
+              chat: chatMeta,
+              file_name: fileName,
+              mime_type: mimeType,
+              size_bytes: buffer.length,
               date: sent.date,
             } as IDataObject,
             pairedItem: items.length ? { item: i } : undefined,

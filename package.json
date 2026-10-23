@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-telegram-mtproto",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "Telegram MTPROTO API integration for n8n - Real-time trigger + on-demand read action",
   "keywords": [
     "n8n-community-node-package",
@@ -34,7 +34,8 @@
     "lint": "bun run eslint nodes credentials package.json",
     "lintfix": "bun run eslint nodes credentials package.json --fix",
     "prepublishOnly": "bun run build && bun run lint -c .eslintrc.prepublish.js nodes credentials package.json",
-    "test:connection": "node scripts/test-connection.js"
+    "test:connection": "node scripts/test-connection.js",
+    "test": "tsc && node --test \"test/**/*.test.js\""
   },
   "files": [
     "dist"
