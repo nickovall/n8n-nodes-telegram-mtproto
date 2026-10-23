@@ -1,6 +1,6 @@
 {
   "name": "n8n-nodes-telegram-mtproto",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "Telegram MTPROTO API integration for n8n - Real-time trigger + on-demand read action",
   "keywords": [
     "n8n-community-node-package",
@@ -56,11 +56,17 @@
     "eslint": "^8.57.1",
     "eslint-plugin-n8n-nodes-base": "^1.16.3",
     "gulp": "^5.0.1",
+    "n8n-workflow": "^1.82.0",
     "prettier": "^3.5.3",
     "typescript": "^5.8.3"
   },
   "peerDependencies": {
-    "n8n-workflow": "^1.82.0"
+    "n8n-workflow": "*"
+  },
+  "peerDependenciesMeta": {
+    "n8n-workflow": {
+      "optional": true
+    }
   },
   "dependencies": {
     "telegram": "^2.26.22"

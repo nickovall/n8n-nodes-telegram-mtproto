@@ -18,7 +18,8 @@ import { CustomFile } from 'telegram/client/uploads'
 const { Api: TelegramApi } = require('telegram')
 
 const DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024 // 50 MB hard limit
-const UPLOAD_MAX_BYTES = 2000 * 1024 * 1024 // Telegram's upload cap for non-premium accounts
+// The whole file sits in n8n's memory while uploading; keep well below Telegram's 2000 MB cap
+const UPLOAD_MAX_BYTES = 200 * 1024 * 1024
 
 // Safe serializer: handles BigInt and strips gramjs class methods
 const safeJson = (obj: unknown): unknown =>

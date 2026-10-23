@@ -164,12 +164,36 @@ test('rejects an empty file', async () => {
   assert.equal(client.calls.length, 0)
 })
 
-test('rejects files over the 2000 MB upload limit', async () => {
+test('rejects files over the 200 MB upload limit', async () => {
+  const { client, result } = run({
+    params: { operation: 'sendFile', chat: 'someone' },
+    binary: { ...video, buffer: { length: 200 * 1024 * 1024 + 1 } },
+  })
+  await assert.rejects(result, /File too large: 200 MB \(limit 200 MB\)/)
+  assert.equal(client.calls.length, 0)
+})
+
+test('accepts a file exactly at the 200 MB limit', async () => {
+  const { client, result } = run({
+    params: { operation: 'sendFile', chat: 'someone' },
+    binary: { ...video, buffer: { length: 200 * 1024 * 1024 } },
+  })
+  await result
+  assert.equal(client.calls.length, 1)
+})
+
+test('package does not make npm install its own n8n-workflow', () => {
+  const pkg = require('../package.json')
+  assert.equal(pkg.dependencies['n8n-workflow'], undefined)
+  assert.equal(pkg.peerDependenciesMeta?.['n8n-workflow']?.optional, true)
+})
+
+test('rejects a 2000 MB file that the previous limit let through', async () => {
   const { client, result } = run({
     params: { operation: 'sendFile', chat: 'someone' },
     binary: { ...video, buffer: { length: 2000 * 1024 * 1024 + 1 } },
   })
-  await assert.rejects(result, /File too large: 2000 MB \(limit 2000 MB\)/)
+  await assert.rejects(result, /limit 200 MB/)
   assert.equal(client.calls.length, 0)
 })
 
