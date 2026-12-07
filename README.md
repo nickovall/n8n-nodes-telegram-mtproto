@@ -1,8 +1,13 @@
 # n8n-nodes-telegram-mtproto
 
-This is an n8n community node that provides Telegram MTPROTO API integration for real-time message listening and automation workflows.
+n8n community nodes for a personal Telegram account over MTProto (not the Bot API), built on [GramJS](https://github.com/gram-js/gramjs).
 
-This node allows you to listen for new Telegram messages using the official Telegram MTPROTO protocol through the telegram library. It's perfect for creating Telegram bots, message monitoring systems, auto-responders, and workflow automation based on incoming messages.
+Two nodes:
+
+- **Telegram MTPROTO API Trigger** starts a workflow on every new message the account sees.
+- **Telegram MTPROTO** (action) reads chats, searches, sends text and files, edits, deletes, forwards and downloads media.
+
+Fork of [veezex/n8n-nodes-telegram-mtproto](https://github.com/veezex/n8n-nodes-telegram-mtproto) with the action node added. The npm package `n8n-nodes-telegram-mtproto` (0.1.x) is the original trigger-only version; install this repository from source (see below).
 
 [n8n](https://n8n.io/) is a [fair-code licensed](https://docs.n8n.io/reference/license/) workflow automation platform.
 
@@ -16,31 +21,66 @@ This node allows you to listen for new Telegram messages using the official Tele
 
 ## Installation
 
-Follow the [installation guide](https://docs.n8n.io/integrations/community-nodes/installation/) in the n8n community nodes documentation.
-
-Install from npm registry using bun:
+Build a package from this repository and install it into n8n's custom nodes folder:
 
 ```bash
-npm install n8n-nodes-telegram-mtproto
+git clone https://github.com/nickovall/n8n-nodes-telegram-mtproto.git
+cd n8n-nodes-telegram-mtproto
+npm install
+npx rimraf dist && npx tsc && npx gulp build:icons   # or: bun run build
+npm pack                                             # -> n8n-nodes-telegram-mtproto-<version>.tgz
 ```
+
+Then, in the n8n container (self-hosted, Docker):
+
+```bash
+cd /home/node/.n8n/nodes
+npm install /path/to/n8n-nodes-telegram-mtproto-<version>.tgz
+```
+
+Restart n8n. See the [community nodes installation guide](https://docs.n8n.io/integrations/community-nodes/installation/).
 
 ## Quick Start
 
 1. Get your Telegram API credentials from https://my.telegram.org/apps
 2. Generate a session string using `bun run test:connection` (see [Credentials](#credentials) section)
 3. Create a "Personal Telegram MTPROTO API" credential in n8n with your API details and session string
-4. Add the "Telegram MTPROTO API Trigger" node to your workflow
-5. Start your workflow to begin receiving new Telegram messages
+4. Add the "Telegram MTPROTO API Trigger" node to react to new messages, or the "Telegram MTPROTO" node to read and send on demand
 
 ## Operations
 
 ### Telegram MTPROTO API Trigger
 
-This trigger node listens for new messages from Telegram using the MTPROTO protocol. The node automatically triggers when any new message is received in chats that your Telegram account has access to.
+Starts the workflow on every new message in chats the account can see.
 
-### Configuration Options
+| Option | What it does |
+|---|---|
+| Only Private Chats | ignore groups and channels |
+| Only Incoming | ignore messages sent by the account itself |
 
-Currently, the trigger listens to all new messages without additional filtering options. Future versions may include options to filter by chat type or sender.
+### Telegram MTPROTO (action)
+
+The chat is a username (without @) or a numeric user or chat ID; expressions like `{{ $json.field }}` work.
+
+| Group | Operation | Notes |
+|---|---|---|
+| Read | Get Chat History | `limit`, `minId` to read only newer messages; output simplified or full raw object |
+| Read | Get Chat Info | title, type, members count |
+| Read | Get Me | the connected account |
+| Read | Get Participants | members of a group or channel |
+| Read | Get Pinned Messages | pinned messages of a chat |
+| Read | List My Dialogs | filter by channel, supergroup, group, user, bot |
+| Read | Search Messages | text search inside a chat |
+| Read | Download Media | media of a message as binary, up to 50 MB |
+| Write | Send Message | text, parse mode None / Markdown / HTML, link preview on or off |
+| Write | Send File | file from an input binary property, up to 200 MB |
+| Write | Edit Message | |
+| Write | Delete Message | |
+| Write | Forward Message | |
+| Write | Join Channel / Leave Channel | |
+| Write | Mark As Read | |
+
+Write operations act as the account owner. Give the workflow only the chats it needs.
 
 ## Credentials
 
@@ -50,7 +90,7 @@ You need to create Telegram API credentials to use this node:
 
 1. A Telegram account
 2. Access to https://my.telegram.org/apps
-3. Bun runtime installed (for session string generation)
+3. Node.js 18+ (or Bun) to generate the session string
 
 ### Setup Steps
 
@@ -66,7 +106,7 @@ Due to Telegram's authentication requirements, you need to generate a session st
 1. Clone this repository or navigate to your n8n community nodes directory
 2. Run the connection test script:
    ```bash
-   bun run test:connection
+   bun run test:connection    # or: node scripts/test-connection.js
    ```
 3. Follow the prompts to enter:
 
@@ -78,12 +118,14 @@ Due to Telegram's authentication requirements, you need to generate a session st
 
 4. The script will output a session string - copy this for use in n8n
 
+Without SMS or app codes: `node scripts/qr-login.js` prints a QR code; scan it in Telegram on the phone (Settings → Devices → Link Desktop Device). It needs `qrcode-terminal` (`npm install --no-save qrcode-terminal`).
+
 ### Creating n8n Credential
 
 1. In n8n, create a "Personal Telegram MTPROTO API" credential
 2. Enter your API ID, API Hash, phone number, and the session string from above
 
-⚠️ **Important**: The session string is required for the node to work. This is a workaround to handle Telegram's interactive authentication process.
+⚠️ **Important**: The session string is required for the node to work. It gives full access to the account: keep it only in n8n credentials, never in workflows, docs or commits.
 
 ## Build Instructions
 

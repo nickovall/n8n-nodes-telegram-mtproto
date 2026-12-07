@@ -8,3 +8,7 @@ yarn.lock
 .vscode/launch.json
 *.tgz
 .claude/
+
+# local working notes
+HANDOFF.md
+AGENTS.md
